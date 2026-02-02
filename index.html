@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>工程スキャン</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+        .container {
+            background: white;
+            border-radius: 20px;
+            padding: 40px 30px;
+            max-width: 400px;
+            width: 100%;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+            text-align: center;
+        }
+        .icon {
+            font-size: 60px;
+            margin-bottom: 20px;
+        }
+        .title {
+            font-size: 24px;
+            font-weight: bold;
+            color: #333;
+            margin-bottom: 10px;
+        }
+        .process-name {
+            font-size: 28px;
+            font-weight: bold;
+            color: #667eea;
+            margin: 20px 0;
+            padding: 15px;
+            background: #f0f4ff;
+            border-radius: 10px;
+        }
+        .status {
+            padding: 20px;
+            border-radius: 12px;
+            margin: 20px 0;
+            font-size: 18px;
+        }
+        .status.loading {
+            background: #fff3cd;
+            color: #856404;
+        }
+        .status.success {
+            background: #d4edda;
+            color: #155724;
+        }
+        .status.info {
+            background: #cce5ff;
+            color: #004085;
+        }
+        .status.error {
+            background: #f8d7da;
+            color: #721c24;
+        }
+        .time {
+            font-size: 32px;
+            font-weight: bold;
+            margin: 10px 0;
+        }
+        .time-label {
+            font-size: 14px;
+            color: #666;
+        }
+        .detail {
+            margin-top: 20px;
+            padding: 15px;
+            background: #f8f9fa;
+            border-radius: 10px;
+            font-size: 14px;
+            color: #666;
+        }
+        .detail-row {
+            display: flex;
+            justify-content: space-between;
+            padding: 5px 0;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div id="content">
+            <div class="icon">⏳</div>
+            <div class="status loading">処理中...</div>
+        </div>
+    </div>
+
+    <script>
+        const CONFIG = {
+            SUBDOMAIN: 'mtecs-kintone',
+            APP_ID: 409,
+            API_TOKEN: 'Gf9pO6zaRvfNS3a1MEEHjXxldJIPkd0osP4HG8N1'
+        };
+
+        const BASE_URL = `https://${CONFIG.SUBDOMAIN}.cybozu.com`;
+
+        async function main() {
+            const urlParams = new URLSearchParams(window.location.search);
+            const recordId = urlParams.get('recordId');
+            const rowIndex = parseInt(urlParams.get('rowIndex'));
+
+            if (!recordId || isNaN(rowIndex)) {
+                showError('無効なQRコードです');
+                return;
+            }
+
+            try {
+                const record = await getRecord(recordId);
+                const processTable = record.process.value;
+                const targetRow = processTable[rowIndex];
+
+                if (!targetRow) {
+                    showError('工程が見つかりません');
+                    return;
+                }
+
+                const processName = targetRow.value.processName.value || '(名称なし)';
+                const now = formatDateTime(new Date());
+
+                if (!targetRow.value.processStartDate.value) {
+                    targetRow.value.processStartDate.value = now;
+                    await updateRecord(recordId, processTable);
+                    showSuccess(processName, '開始', now);
+                } else if (!targetRow.value.processEndDate.value) {
+                    targetRow.value.processEndDate.value = now;
+                    await updateRecord(recordId, processTable);
+                    showSuccess(processName, '終了', now, targetRow.value.processStartDate.value);
+                } else {
+                    showComplete(processName, 
+                        targetRow.value.processStartDate.value, 
+                        targetRow.value.processEndDate.value
+                    );
+                }
+
+            } catch (error) {
+                showError(error.message);
+            }
+        }
+
+        async function getRecord(recordId) {
+            const response = await fetch(
+                `${BASE_URL}/k/v1/record.json?app=${CONFIG.APP_ID}&id=${recordId}`,
+                {
+                    method: 'GET',
+                    headers: {
+                        'X-Cybozu-API-Token': CONFIG.API_TOKEN
+                    }
+                }
+            );
+            if (!response.ok) throw new Error('レコード取得失敗');
+            const data = await response.json();
+            return data.record;
+        }
+
+        async function updateRecord(recordId, processTable) {
+            const response = await fetch(
+                `${BASE_URL}/k/v1/record.json`,
+                {
+                    method: 'PUT',
+                    headers: {
+                        'X-Cybozu-API-Token': CONFIG.API_TOKEN,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        app: CONFIG.APP_ID,
+                        id: recordId,
+                        record: {
+                            process: { value: processTable }
+                        }
+                    })
+                }
+            );
+            if (!response.ok) throw new Error('更新失敗');
+        }
+
+        function showSuccess(processName, type, time, startTime = null) {
+            const icon = type === '開始' ? '🟢' : '🔴';
+            const displayTime = formatDisplayTime(time);
+            
+            let detail = '';
+            if (startTime) {
+                const start = new Date(startTime);
+                const end = new Date(time);
+                const diff = Math.round((end - start) / 1000 / 60);
+                detail = `
+                    <div class="detail">
+                        <div class="detail-row">
+                            <span>開始時刻</span>
+                            <span>${formatDisplayTime(startTime)}</span>
+                        </div>
+                        <div class="detail-row">
+                            <span>作業時間</span>
+                            <span>${diff}分</span>
+                        </div>
+                    </div>
+                `;
+            }
+
+            document.getElementById('content').innerHTML = `
+                <div class="icon">${icon}</div>
+                <div class="title">${type}記録完了</div>
+                <div class="process-name">${processName}</div>
+                <div class="status success">
+                    <div class="time-label">${type}時刻</div>
+                    <div class="time">${displayTime}</div>
+                </div>
+                ${detail}
+            `;
+        }
+
+        function showComplete(processName, startTime, endTime) {
+            const start = new Date(startTime);
+            const end = new Date(endTime);
+            const diff = Math.round((end - start) / 1000 / 60);
+
+            document.getElementById('content').innerHTML = `
+                <div class="icon">✅</div>
+                <div class="title">記録済み</div>
+                <div class="process-name">${processName}</div>
+                <div class="status info">
+                    この工程は既に完了しています
+                </div>
+                <div class="detail">
+                    <div class="detail-row">
+                        <span>開始</span>
+                        <span>${formatDisplayTime(startTime)}</span>
+                    </div>
+                    <div class="detail-row">
+                        <span>終了</span>
+                        <span>${formatDisplayTime(endTime)}</span>
+                    </div>
+                    <div class="detail-row">
+                        <span>作業時間</span>
+                        <span>${diff}分</span>
+                    </div>
+                </div>
+            `;
+        }
+
+        function showError(message) {
+            document.getElementById('content').innerHTML = `
+                <div class="icon">❌</div>
+                <div class="title">エラー</div>
+                <div class="status error">${message}</div>
+            `;
+        }
+
+        function formatDateTime(date) {
+            const year = date.getFullYear();
+            const month = String(date.getMonth() + 1).padStart(2, '0');
+            const day = String(date.getDate()).padStart(2, '0');
+            const hours = String(date.getHours()).padStart(2, '0');
+            const minutes = String(date.getMinutes()).padStart(2, '0');
+            return `${year}-${month}-${day}T${hours}:${minutes}:00+09:00`;
+        }
+
+        function formatDisplayTime(dateStr) {
+            const d = new Date(dateStr);
+            return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+        }
+
+        main();
+    </script>
+</body>
+</html>
