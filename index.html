@@ -91,6 +91,15 @@
             justify-content: space-between;
             padding: 5px 0;
         }
+        .debug {
+            margin-top: 20px;
+            padding: 10px;
+            background: #f0f0f0;
+            border-radius: 8px;
+            font-size: 12px;
+            text-align: left;
+            word-break: break-all;
+        }
     </style>
 </head>
 <body>
@@ -105,51 +114,83 @@
         const CONFIG = {
             SUBDOMAIN: 'mtecs-kintone',
             APP_ID: 409,
-            API_TOKEN: 'Gf9pO6zaRvfNS3a1MEEHjXxldJIPkd0osP4HG8N1'
+            API_TOKEN: 'Gf9pO6zaRvfNS3a1MEEHjXxldJIPkd0osP4HG8N1',
+            
+            FIELD_CODES: {
+                TABLE: 'process',
+                PROCESS_NAME: 'processName',
+                START_DATE: 'processStartDate',
+                END_DATE: 'processEndDate'
+            }
         };
 
         const BASE_URL = `https://${CONFIG.SUBDOMAIN}.cybozu.com`;
+        const FIELDS = CONFIG.FIELD_CODES;
 
         async function main() {
-            const urlParams = new URLSearchParams(window.location.search);
-            const recordId = urlParams.get('recordId');
-            const rowIndex = parseInt(urlParams.get('rowIndex'));
-
+            const hash = window.location.hash.substring(1);
+            
+            if (!hash) {
+                showError('無効なQRコードです', 'パラメータがありません');
+                return;
+            }
+            
+            const parts = hash.split('-');
+            const recordId = parts[0];
+            const rowIndex = parseInt(parts[1]);
+            
             if (!recordId || isNaN(rowIndex)) {
-                showError('無効なQRコードです');
+                showError('無効なQRコードです', `hash: ${hash}`);
                 return;
             }
 
             try {
                 const record = await getRecord(recordId);
-                const processTable = record.process.value;
+                
+                if (!record[FIELDS.TABLE]) {
+                    showError('テーブルが見つかりません', `フィールドコード "${FIELDS.TABLE}" を確認してください`);
+                    return;
+                }
+                
+                const processTable = record[FIELDS.TABLE].value;
                 const targetRow = processTable[rowIndex];
 
                 if (!targetRow) {
-                    showError('工程が見つかりません');
+                    showError('工程が見つかりません', `rowIndex: ${rowIndex}, 行数: ${processTable.length}`);
                     return;
                 }
 
-                const processName = targetRow.value.processName.value || '(名称なし)';
+                if (!targetRow.value[FIELDS.PROCESS_NAME]) {
+                    showError('フィールドが見つかりません', `"${FIELDS.PROCESS_NAME}" を確認してください`);
+                    return;
+                }
+
+                const processName = targetRow.value[FIELDS.PROCESS_NAME].value || '(名称なし)';
                 const now = formatDateTime(new Date());
 
-                if (!targetRow.value.processStartDate.value) {
-                    targetRow.value.processStartDate.value = now;
+                const startField = targetRow.value[FIELDS.START_DATE];
+                const endField = targetRow.value[FIELDS.END_DATE];
+
+                if (!startField || !endField) {
+                    showError('日時フィールドが見つかりません', 
+                        `START: "${FIELDS.START_DATE}", END: "${FIELDS.END_DATE}" を確認してください`);
+                    return;
+                }
+
+                if (!startField.value) {
+                    targetRow.value[FIELDS.START_DATE].value = now;
                     await updateRecord(recordId, processTable);
                     showSuccess(processName, '開始', now);
-                } else if (!targetRow.value.processEndDate.value) {
-                    targetRow.value.processEndDate.value = now;
+                } else if (!endField.value) {
+                    targetRow.value[FIELDS.END_DATE].value = now;
                     await updateRecord(recordId, processTable);
-                    showSuccess(processName, '終了', now, targetRow.value.processStartDate.value);
+                    showSuccess(processName, '終了', now, startField.value);
                 } else {
-                    showComplete(processName, 
-                        targetRow.value.processStartDate.value, 
-                        targetRow.value.processEndDate.value
-                    );
+                    showComplete(processName, startField.value, endField.value);
                 }
 
             } catch (error) {
-                showError(error.message);
+                showError('エラー発生', error.message);
             }
         }
 
@@ -163,12 +204,22 @@
                     }
                 }
             );
-            if (!response.ok) throw new Error('レコード取得失敗');
+            if (!response.ok) {
+                const errorData = await response.json().catch(() => ({}));
+                throw new Error(`レコード取得失敗: ${response.status} ${errorData.message || ''}`);
+            }
             const data = await response.json();
             return data.record;
         }
 
         async function updateRecord(recordId, processTable) {
+            const body = {
+                app: CONFIG.APP_ID,
+                id: parseInt(recordId),
+                record: {}
+            };
+            body.record[FIELDS.TABLE] = { value: processTable };
+
             const response = await fetch(
                 `${BASE_URL}/k/v1/record.json`,
                 {
@@ -177,16 +228,13 @@
                         'X-Cybozu-API-Token': CONFIG.API_TOKEN,
                         'Content-Type': 'application/json'
                     },
-                    body: JSON.stringify({
-                        app: CONFIG.APP_ID,
-                        id: recordId,
-                        record: {
-                            process: { value: processTable }
-                        }
-                    })
+                    body: JSON.stringify(body)
                 }
             );
-            if (!response.ok) throw new Error('更新失敗');
+            if (!response.ok) {
+                const errorData = await response.json().catch(() => ({}));
+                throw new Error(`更新失敗: ${response.status} ${errorData.message || ''}`);
+            }
         }
 
         function showSuccess(processName, type, time, startTime = null) {
@@ -253,11 +301,16 @@
             `;
         }
 
-        function showError(message) {
+        function showError(title, detail = '') {
             document.getElementById('content').innerHTML = `
                 <div class="icon">❌</div>
-                <div class="title">エラー</div>
-                <div class="status error">${message}</div>
+                <div class="title">${title}</div>
+                <div class="status error">${detail}</div>
+                <div class="debug">
+                    <strong>Debug Info:</strong><br>
+                    URL: ${window.location.href}<br>
+                    Hash: ${window.location.hash}
+                </div>
             `;
         }
 
